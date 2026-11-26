@@ -274,6 +274,9 @@ def cell_budget(lang, family):
     if family == "table-cipher":
         from .search_table_cipher import BUDGET as table_budget
         return table_budget
+    if family == "nulls":
+        from .search_nulls import SETTINGS
+        return {**BUDGET, **SETTINGS}
     return BUDGET
 
 
@@ -405,6 +408,10 @@ def search_cell(lang, family, train_pages, budget=None, tag="cell"):
         from .search_syllabic import search_syllabic, SETTINGS
         budget = {**SETTINGS, **budget}
         return search_syllabic(lang, train_pages, budget, tag, table, letters)
+    if family == "nulls":
+        from .search_nulls import search_nulls, SETTINGS
+        budget = {**SETTINGS, **budget}
+        return search_nulls(lang, train_pages, budget, tag, table, letters)
     if family == "substitution":
         segf = lambda w: ivtff.segment(w, "eva-basic")
         tri = unit_trigrams(train_pages, segf)

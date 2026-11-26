@@ -21,10 +21,12 @@ ABBREVIATION_SIGNS = ("cth", "ckh", "cph", "cfh")
 NOISE = 0.02  # transcription noise used for power (after Schwartz 2026: power at 2% noise)
 
 
-def make(lang, kind="simple", seed=0, words_per_line=8, lines_per_page=10, homophones=2, noise=0.0, corpus_id=None):
+def make(lang, kind="simple", seed=0, words_per_line=8, lines_per_page=10, homophones=2, noise=0.0, corpus_id=None,
+         null_rate=0.2, null_inventory=6):
     """A synthetic enciphered manuscript. noise: share of glyphs replaced by a random other glyph
     (transcription error). corpus_id: draw plaintext from one pinned text (a genre) instead of
-    the language's whole control split."""
+    the language's whole control split. For kind "nulls": null_rate is the share of written
+    tokens that are meaningless filler words, drawn from an inventory of null_inventory of them."""
     rng = random.Random(f"control/{lang}/{kind}/{seed}/{noise}/{corpus_id}")
     if corpus_id:
         from . import refcorpus as _rc
@@ -46,6 +48,8 @@ def make(lang, kind="simple", seed=0, words_per_line=8, lines_per_page=10, homop
         raise ValueError(f"target alphabet exceeds the nomenclator glyph inventory")
     if kind == "table-cipher" and len(letters) > len(glyphs):
         raise ValueError(f"target alphabet exceeds the table-cipher glyph inventory")
+    if kind == "nulls" and len(letters) > len(glyphs):
+        raise ValueError(f"target alphabet exceeds the nulls glyph inventory")
     rng.shuffle(glyphs)
     if kind == "table-cipher":
         # A periodic tabula recta uses the public alphabet order and secret column shifts.
@@ -56,7 +60,7 @@ def make(lang, kind="simple", seed=0, words_per_line=8, lines_per_page=10, homop
         enc = {l: [glyphs[i]] for i, l in enumerate(letters)}
     elif kind == "codebook":
         enc = {}
-    elif kind in ("homophonic", "nomenclator", "abbreviation", "syllabic"):
+    elif kind in ("homophonic", "nomenclator", "abbreviation", "syllabic", "nulls"):
         # the most frequent letters get `homophones` glyphs, the rest one; needs few letters
         freq = sorted(letters, key=lambda l: -sum(w.count(l) for w in words[:5000]))
         enc, i = {}, 0
@@ -121,6 +125,37 @@ def make(lang, kind="simple", seed=0, words_per_line=8, lines_per_page=10, homop
         rng.shuffle(codes)
         word_codes = dict(zip(vocabulary, codes))
 
+    null_words, null_pool = [], []
+    if kind == "nulls":
+        # The nulls control is built on a homophonic map, like the substitution control
+        # (CONTROL_FOR): with a one-to-one map the ciphertext glyph model reads the pages almost
+        # as well as the plaintext model, so the planted key saves nothing and criterion (a) fails
+        # even at zero noise (measured: 0.013 savings clean, -0.026 at 2% noise, against 0.111 with
+        # homophones). Nulls then sit on top of the same hard case.
+        #
+        # Filler words are drawn so that none of them is also the enciphered form of a plaintext
+        # word: in the ciphertext their occurrences are then filler and nothing else, which is
+        # what the search has to find. A period null is one filler symbol or a short filler word.
+        # With homophones a form is a word reading if ANY choice of its homophones spells one,
+        # so the check runs on the units, not on one representative form per word.
+        lex = {w for w in set(words) if all(c in enc for c in w)}
+
+        def reads(us):
+            return all(u in dec for u in us) and "".join(dec[u] for u in us) in lex
+
+        tried = 0
+        while len(null_words) < null_inventory and tried < 400:
+            tried += 1
+            units = [rng.choice(glyphs) for _ in range(rng.choice((2, 3)))]
+            word = "".join(units)
+            if reads(units) or word in null_words:
+                continue
+            null_words.append(word)
+            null_pool.append(units)
+        if len(null_words) < null_inventory:
+            raise ValueError(f"cannot draw a {null_inventory}-word null inventory for {lang}")
+        p_null = null_rate / (1 - null_rate)
+
     def cipher(w):
         if w in word_codes:
             return "".join(rng.choice([x for x in CIPHER_GLYPHS if x != c]) if rng.random() < noise else c
@@ -157,9 +192,18 @@ def make(lang, kind="simple", seed=0, words_per_line=8, lines_per_page=10, homop
         pid = f"c{n:03d}"
         pg = Page(pid, n, {"I": "H", "L": None, "H": None})
         for k in range(lines_per_page):
-            ws = [cipher(w) for w in words[i:i + words_per_line]]
+            ws = []
+            for w in words[i:i + words_per_line]:
+                cw = cipher(w)
+                if cw:
+                    ws.append(cw)
+                if null_pool and rng.random() < p_null:
+                    units = list(rng.choice(null_pool))
+                    if noise:
+                        units = [rng.choice([x for x in noise_pool if x != u]) if rng.random() < noise else u
+                                 for u in units]
+                    ws.append("".join(units))
             i += words_per_line
-            ws = [w for w in ws if w]
             if ws:
                 pg.lines.append(Line(f"{pid}.{k + 1}", pid, k + 1, "P", "0", ws, k == 0, k == lines_per_page - 1))
             if i >= len(words):
@@ -184,6 +228,10 @@ def make(lang, kind="simple", seed=0, words_per_line=8, lines_per_page=10, homop
         true_key["family"] = kind
         true_key["key"]["marker"] = "q"
         true_key["key"]["map"].update({"q" + label: syllable for syllable, labels in sign_map.items() for label in labels})
+    if kind == "nulls":
+        true_key["family"] = kind
+        true_key["key"]["null_words"] = list(null_words)
+        true_key["key"]["null_glyphs"] = []
     return tr, ev, true_key
 
 
